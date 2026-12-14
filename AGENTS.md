@@ -83,7 +83,7 @@ Use the mission `services.yaml` commands when working inside a Factory mission.
 - Use `ACCOUNT_SELECTOR` for inputs that may accept a stored account alias, stored account id, or `0x` address.
 - Use `*_ADDRESS` for explicit protocol object addresses such as transfer recipients, vaults, validators, and builders. Do not resolve local account aliases for these fields.
 - Treat acting-account selectors such as `orders --on-behalf-of` and `subaccount transfer --subaccount` as their own documented selector class. They may resolve a subaccount/vault context for that signed action, but they do not imply aliases are safe for transfer recipients or other `*_ADDRESS` fields.
-- When schema metadata disagrees with README prose or examples, agents should treat schema `input_kind`, risk, dry-run, and confirmation metadata as authoritative.
+- When schema metadata disagrees with README prose or examples, agents should treat schema `input_kind`, `secret`, risk, dry-run, and confirmation metadata as authoritative.
 
 ## Testing Instructions
 

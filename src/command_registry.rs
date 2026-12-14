@@ -444,6 +444,9 @@ impl CommandContract {
             if let Some(kind) = input.kind {
                 prop.insert("input_kind".into(), serialize_row(&kind));
             }
+            if input.secret {
+                prop.insert("writeOnly".into(), json!(true));
+            }
             properties.insert(input.id.clone(), Value::Object(prop));
             if input.required {
                 required.push(json!(input.id));
@@ -496,6 +499,14 @@ pub struct InputContract {
     pub default: Option<String>,
     #[serde(rename = "input_kind")]
     pub kind: Option<InputKind>,
+    /// The value is a secret: agents must not log or persist it. Omitted when
+    /// false, so the flag is present only where it means something.
+    #[serde(skip_serializing_if = "is_false")]
+    pub secret: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl InputContract {
@@ -535,6 +546,7 @@ impl InputContract {
                     .map(|value| value.to_string_lossy().to_string())
             },
             kind: spec.and_then(|spec| spec.kind),
+            secret: spec.is_some_and(|spec| spec.secret),
         }
     }
 }

@@ -4466,6 +4466,7 @@
         "multiple": false,
         "positional_index": 0,
         "required": false,
+        "secret": true,
         "short": null
       },
       {
@@ -4955,6 +4956,7 @@
         "multiple": false,
         "positional_index": 0,
         "required": false,
+        "secret": true,
         "short": null
       }
     ],
@@ -5103,6 +5105,7 @@
         "multiple": false,
         "positional_index": 0,
         "required": false,
+        "secret": true,
         "short": null
       },
       {
@@ -11758,6 +11761,7 @@
         "multiple": false,
         "positional_index": null,
         "required": false,
+        "secret": true,
         "short": null
       },
       {

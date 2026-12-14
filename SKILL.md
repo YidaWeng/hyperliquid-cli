@@ -142,7 +142,7 @@ hyperliquid orders create --help
 hyperliquid transfer send-asset --help
 ```
 
-Treat schema `input_kind`, `risk`, `dry_run`, and confirmation metadata as authoritative.
+Treat schema `input_kind`, `secret`, `risk`, `dry_run`, and confirmation metadata as authoritative.
 
 ## Wallet and Signer State
 

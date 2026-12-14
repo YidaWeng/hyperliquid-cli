@@ -17,7 +17,7 @@ The guideline's own rule decides conflicts: "Public contracts change deliberatel
 | Files and secrets | Config and account-store writes are atomic, `0600`, and locked. Broken config fails loudly. Read-only commands don't create the vault. Key-holding types redact `Debug`. `HYPERLIQUID_KEYSTORE_PASSWORD` replaces passing the password in argv. Exchange per-leg errors carry the `[untrusted remote data]` label. |
 | Streams | SIGINT, SIGTERM, and SIGHUP exit 130, 143, and 129 with the terminal restored and no partial JSON line. Reconnects emit a `stream_gap` warning. |
 | Partial work | Batch, scale, TP/SL, and cancel-all with failed legs print every leg in one document and exit 15. Bracket failures after the entry is live say what is resting or filled and how to protect it. |
-| Schema | The catalog lists every option clap accepts, and a test fails on drift. |
+| Schema | The catalog lists every option clap accepts, and a test fails on drift. Secret inputs carry `secret: true` in the argument record and `writeOnly: true` in `json_schema`; a test keeps both markers on exactly the args the spec declares secret. |
 
 ## Recorded exceptions
 
@@ -42,7 +42,7 @@ The guideline's own rule decides conflicts: "Public contracts change deliberatel
 - `Unsupported input:` and `Configuration error:` prefixes stay in many headlines. The guideline wants the failed action and object first.
 - Read retries cover requests through `http_api`. Reads through the hypersdk client (`perps list`, `status`) don't retry.
 - Pretty tables ignore terminal width. There is no compact-record fallback at 40 or 80 columns.
-- No `result_schema` per command and no secret-field marking in `schema` output.
+- No `result_schema` per command.
 - No `completion <SHELL>` command and no `help search`.
 - Validation reports the first problem for most commands. Batch files list every bad field; other inputs don't.
 - The clap-generated `help` row still reads "Print this message or the help of the given subcommand(s)".

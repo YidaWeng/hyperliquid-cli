@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Command-line behavior:
+
+- `schema <command>` marks secret inputs: `args[].secret` is `true` only for a value an agent must not log or persist, and the matching `json_schema` property is `writeOnly: true`. This covers `account add`, `wallet import`, `wallet import-mnemonic`, and `wallet login`; a test keeps the markers on exactly the args the command spec declares secret.
+
 ## 0.20.0 - 2026-11-10
 
 Highlights:
