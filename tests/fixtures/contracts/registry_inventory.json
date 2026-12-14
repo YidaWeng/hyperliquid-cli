@@ -4696,7 +4696,7 @@
       {
         "arg_type": "string",
         "default": null,
-        "description": "New file to receive the generated private key (owner-only, never overwritten). Omit to print the key to stdout.",
+        "description": "New file to receive the generated private key (owner-only, Unix only, never overwritten). Omit to print the key to stdout.",
         "enum_values": [],
         "id": "key_file",
         "input_kind": "file_path",
@@ -4794,7 +4794,7 @@
       {
         "arg_type": "string",
         "default": null,
-        "description": "New file to receive the generated private key (owner-only, never overwritten). Requires --generate; omit to print the key to stdout.",
+        "description": "New file to receive the generated private key (owner-only, Unix only, never overwritten). Requires --generate; omit to print the key to stdout.",
         "enum_values": [],
         "id": "key_file",
         "input_kind": "file_path",

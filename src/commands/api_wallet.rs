@@ -119,8 +119,8 @@ pub struct CreateArgs {
     #[arg(long)]
     pub generate: bool,
 
-    /// Write the generated private key to this new file (owner-only, mode 0600)
-    /// before approval instead of printing it. The file is never overwritten.
+    /// Write the generated private key to this new owner-only file before
+    /// approval instead of printing it. The file is never overwritten. Unix only.
     #[arg(long, value_name = "PATH", conflicts_with = "agent_address")]
     pub key_file: Option<PathBuf>,
 }
@@ -144,8 +144,8 @@ pub struct ApproveArgs {
     #[arg(long)]
     pub generate: bool,
 
-    /// Write the generated private key to this new file (owner-only, mode 0600)
-    /// before approval instead of printing it. The file is never overwritten.
+    /// Write the generated private key to this new owner-only file before
+    /// approval instead of printing it. The file is never overwritten. Unix only.
     #[arg(
         long,
         value_name = "PATH",
@@ -522,14 +522,25 @@ fn deliver_generated_key(
         ));
     }
     let contents = format!("{private_key}\n");
-    private_fs::write_new(path, contents.as_bytes()).map_err(|err| match err.kind() {
-        std::io::ErrorKind::AlreadyExists => CliError::Configuration(format!(
-            "--key-file {} already exists; refusing to overwrite it",
-            path.display()
-        )),
-        _ => CliError::Configuration(format!(
+    private_fs::write_new(path, contents.as_bytes()).map_err(|err| match err {
+        private_fs::WriteNewError::NotWritten(err)
+            if err.kind() == std::io::ErrorKind::AlreadyExists =>
+        {
+            CliError::Configuration(format!(
+                "--key-file {} already exists; refusing to overwrite it",
+                path.display()
+            ))
+        }
+        private_fs::WriteNewError::NotWritten(err) => CliError::Configuration(format!(
             "failed to write --key-file {}: {err}",
             path.display()
+        )),
+        private_fs::WriteNewError::NotDurable {
+            path: written,
+            source,
+        } => CliError::Configuration(format!(
+            "the generated private key was written to {}, but a directory entry could not be synced ({source}); the approveAgent action was not submitted. Remove the file before retrying",
+            written.display()
         )),
     })?;
     Ok(GeneratedKeyDelivery::File(path.to_path_buf()))
@@ -727,7 +738,7 @@ fn print_action_output(
     testnet: bool,
 ) -> Result<(), anyhow::Error> {
     let carries_key = row.private_key.is_some();
-    let revoke = wallet_hints::api_wallet_revoke(row.name.as_deref(), testnet);
+    let revoke = wallet_hints::api_wallet_revoke(row.name.as_deref(), testnet, revoke_signer(inv));
     let output = ApiWalletActionOutput { row };
     if !carries_key {
         inv.print_untimed(&output);
@@ -736,14 +747,37 @@ fn print_action_output(
     match inv.session().try_print(&output) {
         Ok(()) => Ok(()),
         Err(err) => {
+            let approved = output.row.master_address.as_deref().map_or_else(
+                || "The API wallet was approved".to_string(),
+                |master| format!("The API wallet was approved by master {master}"),
+            );
             sink::err_line(&format!(
-                "The API wallet was approved, but its generated private key could not be written to stdout ({err}). Revoke it now:\n    {revoke}"
+                "{approved}, but its generated private key could not be written to stdout ({err}). Revoke it now with that master's signer:\n    {revoke}"
             ));
             Err(CliError::Internal(anyhow::anyhow!(
                 "API wallet approved, but its generated private key could not be written to stdout"
             ))
             .into())
         }
+    }
+}
+
+/// The non-secret signer selector this run used, for a revoke hint. A private
+/// key or the default signer cannot be repeated safely; the hint instead names
+/// the master that must sign.
+fn revoke_signer(inv: &Invocation) -> Option<wallet_hints::RevokeSigner<'_>> {
+    let signer = &inv.flags().signer;
+    if signer.bankr {
+        Some(wallet_hints::RevokeSigner::Bankr)
+    } else if let Some(selector) = signer.ows_signer.as_deref() {
+        Some(wallet_hints::RevokeSigner::Ows(selector))
+    } else if let Some(path) = signer.keystore.as_deref() {
+        Some(wallet_hints::RevokeSigner::Keystore(path))
+    } else {
+        signer
+            .account
+            .as_deref()
+            .map(wallet_hints::RevokeSigner::Account)
     }
 }
 
@@ -774,13 +808,13 @@ impl CliCommand for ApiWalletCreate {
     .digest_signed("approveAgent")
     .long_about("Generate or approve an API wallet.\n\
 \n\
-By default this command generates a new local API wallet keypair, signs an approveAgent action for that address with the selected master account, and prints the generated private key exactly once after approval. Pass --key-file to write the key to a new owner-only file before approval instead; the file is never overwritten and the key is not printed.")
+By default this command generates a new local API wallet keypair, signs an approveAgent action for that address with the selected master account, and prints the generated private key exactly once after approval. Pass --key-file (Unix only) to write the key to a new owner-only file before approval instead; the file is never overwritten and the key is not printed.")
     .args(&[
         arg("name").describe("Optional API wallet name."),
         arg("expires_in").kind(InputKind::Duration).describe("Expiration duration such as 30d, 12h, or 1w. Requires name."),
         arg("agent_address"),
         arg("generate").kind(InputKind::Boolean).describe("Generate a new API wallet key before approval."),
-        arg("key_file").kind(InputKind::FilePath).describe("New file to receive the generated private key (owner-only, never overwritten). Omit to print the key to stdout."),
+        arg("key_file").kind(InputKind::FilePath).describe("New file to receive the generated private key (owner-only, Unix only, never overwritten). Omit to print the key to stdout."),
     ]);
 
     fn validate(args: &CreateArgs) -> Result<(), CliError> {
@@ -813,7 +847,7 @@ impl CliCommand for ApiWalletApprove {
         arg("expires_in").kind(InputKind::Duration).describe("Expiration duration such as 30d, 12h, or 1w. Requires name."),
         arg("agent_address"),
         arg("generate").kind(InputKind::Boolean),
-        arg("key_file").kind(InputKind::FilePath).describe("New file to receive the generated private key (owner-only, never overwritten). Requires --generate; omit to print the key to stdout."),
+        arg("key_file").kind(InputKind::FilePath).describe("New file to receive the generated private key (owner-only, Unix only, never overwritten). Requires --generate; omit to print the key to stdout."),
     ]);
 
     fn validate(args: &ApproveArgs) -> Result<(), CliError> {
@@ -925,6 +959,11 @@ fn validate_key_file(path: &Path) -> Result<(), CliError> {
             "--key-file path cannot contain control characters".to_string(),
         ));
     }
+    if !cfg!(unix) {
+        return Err(CliError::Configuration(
+            "--key-file is supported on Unix only; omit it to print the key".to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -1006,5 +1045,36 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("--expires-in requires --name"));
+    }
+
+    #[test]
+    fn key_file_rejects_an_empty_whitespace_stdout_or_control_name() {
+        for path in [
+            Path::new(""),
+            Path::new("   "),
+            Path::new("-"),
+            Path::new("bad\nname"),
+            Path::new("bad\u{7f}name"),
+        ] {
+            assert!(
+                validate_key_file(path).is_err(),
+                "{path:?} should be rejected"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_accepts_absolute_and_parent_relative_paths() {
+        for path in [
+            Path::new("/tmp/agent.key"),
+            Path::new("../agent.key"),
+            Path::new("keys/agent.key"),
+        ] {
+            assert!(
+                validate_key_file(path).is_ok(),
+                "{path:?} should be accepted"
+            );
+        }
     }
 }

@@ -250,6 +250,7 @@ async fn api_wallet_create_submits_approve_agent_and_prints_generated_key_once()
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn api_wallet_create_writes_the_generated_key_to_a_new_private_file_before_approval() {
     let env = IsolatedHome::new();
     let server = exchange().await;
@@ -319,6 +320,7 @@ async fn api_wallet_create_writes_the_generated_key_to_a_new_private_file_before
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn api_wallet_key_file_refuses_to_overwrite_before_any_approval() {
     let env = IsolatedHome::new();
     let server = exchange().await;
@@ -346,6 +348,7 @@ async fn api_wallet_key_file_refuses_to_overwrite_before_any_approval() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn api_wallet_key_file_gets_the_key_before_a_failed_approval() {
     let env = IsolatedHome::new();
     let server = ExchangeFixture::start().await;
@@ -371,6 +374,7 @@ async fn api_wallet_key_file_gets_the_key_before_a_failed_approval() {
 }
 
 #[test]
+#[cfg(unix)]
 fn api_wallet_key_file_is_not_written_in_dry_run() {
     let env = IsolatedHome::new();
     let key_path = env.home.join("keys").join("bot.key");
@@ -410,6 +414,19 @@ fn api_wallet_key_file_rejects_the_stdout_marker() {
         .stderr(predicate::str::contains("cannot be -"));
 }
 
+#[cfg(not(unix))]
+#[test]
+fn api_wallet_key_file_is_refused_off_unix() {
+    let env = IsolatedHome::new();
+
+    env.command()
+        .args(["api-wallet", "create", "--key-file", "bot.key"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("Unix only"));
+}
+
 #[test]
 fn api_wallet_key_file_is_a_file_path_input_in_the_schema() {
     let env = IsolatedHome::new();
@@ -427,6 +444,7 @@ fn api_wallet_key_file_is_a_file_path_input_in_the_schema() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn api_wallet_key_file_allows_json_projection_flags() {
     let env = IsolatedHome::new();
     let server = exchange().await;
@@ -452,6 +470,7 @@ async fn api_wallet_key_file_allows_json_projection_flags() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn api_wallet_key_file_survives_a_closed_stdout() {
     let env = IsolatedHome::new();
     let server = exchange().await;
@@ -495,7 +514,44 @@ async fn api_wallet_lost_stdout_key_exits_nonzero_and_names_the_revoke_command()
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("api-wallet revoke --name bot-lost"),
+        stderr.contains("api-wallet revoke --name=bot-lost"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(&expected_address(VALID_PRIVATE_KEY)),
+        "the hint names the master that must sign: {stderr}"
+    );
+    assert_eq!(
+        server.exchange_bodies().await.len(),
+        1,
+        "the approval was already submitted"
+    );
+}
+
+#[tokio::test]
+async fn api_wallet_lost_stdout_key_revoke_hint_repeats_the_account_selector() {
+    let env = IsolatedHome::new().with_stored_account("master", VALID_PRIVATE_KEY, None);
+    let server = exchange().await;
+
+    let mut command = env.stored_json(&server);
+    command.args([
+        "--account",
+        "master",
+        "api-wallet",
+        "create",
+        "--name",
+        "bot-account",
+    ]);
+    let output = run_with_closed_stdout(&command);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the approval stands, but the only copy of the key was lost"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("api-wallet revoke --name=bot-account --account=master"),
         "stderr: {stderr}"
     );
     assert_eq!(
@@ -603,6 +659,7 @@ async fn api_wallet_approve_generate_approves_a_new_key_and_prints_it_once() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn api_wallet_approve_generate_writes_the_key_to_a_file() {
     let env = IsolatedHome::new();
     let server = exchange().await;

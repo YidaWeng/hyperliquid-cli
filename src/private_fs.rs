@@ -107,32 +107,126 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Why [`write_new`] failed.
+#[derive(Debug)]
+pub enum WriteNewError {
+    /// The file was not created, or was removed after a failed write.
+    NotWritten(std::io::Error),
+    /// The file is complete, but a directory entry that reaches it could not
+    /// be synced and may not survive a crash. The file is kept.
+    NotDurable {
+        /// The file that was written.
+        path: PathBuf,
+        /// The failed directory operation.
+        source: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for WriteNewError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotWritten(err) => write!(f, "{err}"),
+            Self::NotDurable { path, source } => write!(
+                f,
+                "the file was written to {}, but a directory entry could not be synced ({source})",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WriteNewError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotWritten(err) => Some(err),
+            Self::NotDurable { source, .. } => Some(source),
+        }
+    }
+}
+
 /// Create `path` with `contents` and owner-only mode; fail if it already exists.
 ///
 /// Unlike [`write_atomic`], this never replaces a file. The bytes are written
-/// and fsynced before returning, so a caller may submit an action that depends
-/// on the file existing. Missing parent directories are created with mode 0700.
-pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    create_dir_all(parent)?;
+/// and fsynced, and every new directory entry is synced, before returning, so a
+/// caller may submit an action that depends on the file existing. Missing
+/// parent directories are created with mode 0700. No owner-only mode can be
+/// guaranteed off Unix, so the call is refused there.
+pub fn write_new(path: &Path, contents: &[u8]) -> Result<(), WriteNewError> {
+    #[cfg(unix)]
+    {
+        write_new_unix(path, contents)
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (path, contents);
+        Err(WriteNewError::NotWritten(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "writing a private key to a file is not supported on this platform; omit --key-file to print the key",
+        )))
+    }
+}
+
+#[cfg(unix)]
+fn write_new_unix(path: &Path, contents: &[u8]) -> Result<(), WriteNewError> {
+    let parent = parent_or_current(path);
+    let created = missing_dirs(parent).map_err(WriteNewError::NotWritten)?;
+    create_dir_all(parent).map_err(WriteNewError::NotWritten)?;
     let mut file = open_options_with_mode(FILE_MODE)
         .write(true)
         .create_new(true)
-        .open(path)?;
+        .open(path)
+        .map_err(WriteNewError::NotWritten)?;
     let written = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
     if let Err(err) = written {
         let _ = std::fs::remove_file(path);
-        return Err(err);
+        return Err(WriteNewError::NotWritten(err));
     }
-    #[cfg(unix)]
-    if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_all();
+    // The bytes are durable; now make every directory entry that reaches them
+    // durable too, from the file's parent up through the created ancestors.
+    for dir in std::iter::once(parent).chain(created.iter().map(|dir| parent_or_current(dir))) {
+        sync_directory(dir).map_err(|source| WriteNewError::NotDurable {
+            path: path.to_path_buf(),
+            source,
+        })?;
     }
     Ok(())
+}
+
+/// The parent of `path`, or the current directory for a relative name.
+#[cfg(unix)]
+fn parent_or_current(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
+/// Directories under `dir` that do not exist yet, deepest first.
+#[cfg(unix)]
+fn missing_dirs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut missing = Vec::new();
+    let mut current = Some(dir);
+    while let Some(path) = current {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => break,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(path.to_path_buf());
+                current = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty());
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(missing)
+}
+
+/// Flush the directory entry changes of `dir`.
+#[cfg(unix)]
+fn sync_directory(dir: &Path) -> std::io::Result<()> {
+    File::open(dir)?.sync_all()
 }
 
 /// Why [`FileLock::acquire`] failed.
@@ -218,20 +312,49 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let tmp = tempfile::TempDir::new().unwrap();
-        let path = tmp.path().join("nested").join("agent.key");
+        let path = tmp.path().join("nested").join("deeper").join("agent.key");
         write_new(&path, b"one\n").unwrap();
         let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        let dir_mode = std::fs::metadata(path.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
         assert_eq!(file_mode, 0o600);
-        assert_eq!(dir_mode, 0o700);
+        for dir in [
+            path.parent().unwrap(),
+            path.parent().unwrap().parent().unwrap(),
+        ] {
+            let dir_mode = std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700);
+        }
 
         let err = write_new(&path, b"two\n").unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(
+            matches!(
+                &err,
+                WriteNewError::NotWritten(source)
+                    if source.kind() == std::io::ErrorKind::AlreadyExists
+            ),
+            "{err:?}"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"one\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_new_reports_an_ancestor_it_cannot_sync_and_keeps_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ancestor = tmp.path().join("locked");
+        std::fs::create_dir(&ancestor).unwrap();
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let path = ancestor.join("new").join("agent.key");
+
+        let result = write_new(&path, b"secret\n");
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(
+            matches!(&result, Err(WriteNewError::NotDurable { .. })),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"secret\n");
     }
 
     #[cfg(unix)]
