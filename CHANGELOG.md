@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Command-line behavior:
+
+- `api-wallet create|approve --key-file <PATH>` writes a generated private key to a new owner-only file (mode `0600`) before submitting `approveAgent`, refuses to overwrite an existing file (exit `2`), and keeps the key out of stdout. On `api-wallet approve`, `--key-file` requires `--generate`. `api-wallet create`, `approve`, and `revoke` JSON now reports `key_delivery` (`stdout`, `file`, or `none`) and, for file delivery, `private_key_file`. Without `--key-file`, a generated key that cannot be written to stdout (a closed pipe) now exits `1` and prints the revoke command instead of silently losing the key while the approval stands.
+
 ## 0.20.0 - 2026-11-10
 
 Highlights:

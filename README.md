@@ -16,7 +16,7 @@ Drop it into your agent's tool belt and it can check prices, place orders, manag
 ## Why hyperliquid-cli
 
 - **Agent-first.** Built for the agent loop. Every command speaks JSON with `--json` or `--format json`, field projection (`--select`), result caps (`--max-results`), and machine-readable `schema` output. `HYPERLIQUID_AGENT=1` (or non-TTY stdout) defaults to JSON automatically. Your agent reads stable snake_case keys, structured error objects, and well-defined exit codes — no scraping, no guessing.
-- **Wallet for your agent.** Create an API wallet (aka agent wallet) that can trade but never withdraw. Hand it to OpenClaw, Hermes, Claude, or any automation and it operates with bounded authority. OWS wallet secrets live in the encrypted vault; generated API wallet private keys are printed exactly once so you can store them securely.
+- **Wallet for your agent.** Create an API wallet (aka agent wallet) that can trade but never withdraw. Hand it to OpenClaw, Hermes, Claude, or any automation and it operates with bounded authority. OWS wallet secrets live in the encrypted vault; generated API wallet private keys are written to a new owner-only file with `--key-file` or printed exactly once so you can store them securely.
 - **One tool, broad protocol coverage.** Markets, perps, spot, HIP-3 DEXes, orders, transfers, subaccounts, vaults, staking, borrow/lend, builder fees, referrals, account abstraction, and WebSocket subscriptions — all behind one binary.
 - **Safe by default.** Commands marked prompt-gated require confirmation for live mainnet mutations. `--dry-run` previews supported side effects before they happen. Testnet is one flag away. API wallets are withdraw-proof by protocol design.
 - **Decimal-correct.** Every price, size, and amount uses `rust_decimal`. No floats, no surprise rounding.
@@ -94,7 +94,7 @@ hyperliquid --format json schema orders create
 
 ## Wallet Setup
 
-`hyperliquid` uses the **Open Wallet Standard (OWS)** as its only wallet backend. Wallets live in an encrypted vault on disk (`~/.hyperliquid` by default, overridable via `HYPERLIQUID_OWS_VAULT_PATH`). Secrets entered interactively at hidden prompts are not echoed, logged, or printed; explicit `wallet export` and generated API wallet flows are deliberate exceptions that can reveal a secret once.
+`hyperliquid` uses the **Open Wallet Standard (OWS)** as its only wallet backend. Wallets live in an encrypted vault on disk (`~/.hyperliquid` by default, overridable via `HYPERLIQUID_OWS_VAULT_PATH`). Secrets entered interactively at hidden prompts are not echoed, logged, or printed; explicit `wallet export` and generated API wallet flows are deliberate exceptions that can deliver a secret once.
 
 ### Guided setup
 
@@ -159,6 +159,7 @@ API wallets (aka agent wallets) are delegated Hyperliquid trading keys approved 
 
 ```bash
 hyperliquid api-wallet create --name trading-agent
+hyperliquid api-wallet create --name trading-agent --key-file ./trading-agent.key
 hyperliquid api-wallet list <MASTER_ADDRESS>
 hyperliquid api-wallet revoke --name trading-agent
 ```
@@ -332,12 +333,12 @@ Canonical top-level aliases accepted by the CLI:
 | `subaccount list [ADDRESS_OR_WALLET]` | Query public subaccounts for a master address. |
 | `subaccount create --name <NAME>` | Create a subaccount signed by the master account. |
 | `account add [PRIVATE_KEY] [--alias <ALIAS>] [--type <TYPE>] [--default]` / `account ls` / `account set-default [SELECTOR]` / `account remove [SELECTOR] [-y]` | Manage stored wallets. |
-| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate]` | Generate and approve a Hyperliquid API/agent wallet. |
-| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate)` | Approve an existing or generated agent wallet address. |
+| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate] [--key-file <PATH>]` | Generate and approve a Hyperliquid API/agent wallet. |
+| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate [--key-file <PATH>])` | Approve an existing or generated agent wallet address. |
 | `api-wallet list [ACCOUNT]` | List API wallets approved by a master account. |
 | `api-wallet revoke --name <NAME>` | Replace a named API wallet with a short-lived throwaway agent. |
 
-API wallets can sign trading actions for the approving master account, but they cannot withdraw. Use the master or subaccount address for info queries; a bare key that is an API wallet is refused by reads that would use its own, empty account, and the error names the master to pass instead. The user-signed actions (`transfer send|spot-send|withdraw|spot-to-perp|perp-to-spot`, `staking delegate|undelegate|withdraw|link`, `api-wallet approve|revoke`, `builder approve`) are refused up front for a stored API wallet with exit `13`. Three actions have an agent-signed form that a stored API wallet uses: `staking deposit` (`cDeposit2`), `transfer send-asset` to the account it leaves (`agentSendAsset`) and `account abstraction set` for its master (`agentSetAbstraction`). When `api-wallet create` generates a local agent keypair, it prints the private key once before submitting `approveAgent` for that address; store that key securely because the CLI does not automatically recover it later.
+API wallets can sign trading actions for the approving master account, but they cannot withdraw. Use the master or subaccount address for info queries; a bare key that is an API wallet is refused by reads that would use its own, empty account, and the error names the master to pass instead. The user-signed actions (`transfer send|spot-send|withdraw|spot-to-perp|perp-to-spot`, `staking delegate|undelegate|withdraw|link`, `api-wallet approve|revoke`, `builder approve`) are refused up front for a stored API wallet with exit `13`. Three actions have an agent-signed form that a stored API wallet uses: `staking deposit` (`cDeposit2`), `transfer send-asset` to the account it leaves (`agentSendAsset`) and `account abstraction set` for its master (`agentSetAbstraction`). When `api-wallet create` generates a local agent keypair, it writes the private key to `--key-file` (owner-only, never overwriting an existing file) before submitting `approveAgent`, or otherwise prints it once after approval; if stdout is closed when the key is printed, the command exits nonzero and names the revoke command. Store the key securely because the CLI does not automatically recover it later.
 
 Signer and acting-account flags intentionally share the same selector grammar where it is safe: raw `0x` address, stored wallet/account alias, or stored wallet/account id. Their roles differ. Global `--account` / `--wallet` selects the key that signs the action; per-command `--on-behalf-of` selects the protocol account, subaccount, or vault supplied as Hyperliquid `vaultAddress` for that action.
 

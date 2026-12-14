@@ -16,7 +16,7 @@ Languages: [English](README.md) | [繁體中文](README.zh-TW.md) | [简体中�
 ## hyperliquid-cli を選ぶ理由
 
 - **エージェント優先。** エージェントループのために構築されています。すべてのコマンドは `--json` または `--format json`、フィールド投影 (`--select`)、結果上限 (`--max-results`)、機械可読な `schema` 出力で JSON を扱います。`HYPERLIQUID_AGENT=1`（または非 TTY stdout）では自動的に JSON がデフォルトになります。エージェントは安定した snake_case キー、構造化エラーオブジェクト、明確な終了コードを読み取れます。スクレイピングも推測も不要です。
-- **エージェント用ウォレット。** 取引はできても出金はできない API wallet（別名 agent wallet）を作成できます。OpenClaw、Hermes、Claude、または任意の自動化に渡せば、限定された権限で動作します。OWS wallet secrets は暗号化 vault に保存されます。CLI が生成する API wallet private key は安全に保管できるよう一度だけ表示されます。
+- **エージェント用ウォレット。** 取引はできても出金はできない API wallet（別名 agent wallet）を作成できます。OpenClaw、Hermes、Claude、または任意の自動化に渡せば、限定された権限で動作します。OWS wallet secrets は暗号化 vault に保存されます。CLI が生成する API wallet private key は、`--key-file` で指定した新しいファイル（所有者のみ読み取り可能、既存ファイルは上書きしません）に承認前に書き込むか、承認後に一度だけ表示されます。
 - **1 つのツールで広範なプロトコルをカバー。** マーケット、perps、spot、HIP-3 DEX、注文、送金、サブアカウント、Vault、ステーキング、借入/貸付、ビルダー手数料、リファラル、account abstraction、WebSocket サブスクリプションまで、すべて 1 つのバイナリの背後にあります。
 - **デフォルトで安全。** schema で prompt-gated と示された live mainnet の変更操作は確認を要求します。`--dry-run` は対応する副作用を実行前にプレビューします。testnet は 1 つのフラグで利用できます。API wallet はプロトコル設計上、出金できません。
 - **Decimal 正確性。** すべての価格、サイズ、金額は `rust_decimal` を使用します。float も予期しない丸めもありません。
@@ -66,7 +66,7 @@ hyperliquid --format json schema orders create
 
 ## ウォレット設定
 
-`hyperliquid` は唯一のウォレットバックエンドとして **Open Wallet Standard (OWS)** を使用します。ウォレットはディスク上の暗号化 vault（デフォルトは `~/.hyperliquid`、`HYPERLIQUID_OWS_VAULT_PATH` で上書き可能）に保存されます。非表示プロンプトで対話的に入力されたシークレットはエコー、ログ出力、表示されません。明示的な `wallet export` と API wallet 生成フローは、secret を一度表示し得る意図的な例外です。
+`hyperliquid` は唯一のウォレットバックエンドとして **Open Wallet Standard (OWS)** を使用します。ウォレットはディスク上の暗号化 vault（デフォルトは `~/.hyperliquid`、`HYPERLIQUID_OWS_VAULT_PATH` で上書き可能）に保存されます。非表示プロンプトで対話的に入力されたシークレットはエコー、ログ出力、表示されません。明示的な `wallet export` と API wallet 生成フローは、secret を一度表示またはファイルに書き込み得る意図的な例外です。
 
 ### ガイド付きセットアップ
 
@@ -116,6 +116,7 @@ API wallet（別名 agent wallet）は、master account によって承認され
 
 ```bash
 hyperliquid api-wallet create --name trading-agent
+hyperliquid api-wallet create --name trading-agent --key-file ./trading-agent.key
 hyperliquid api-wallet list <MASTER_ADDRESS>
 hyperliquid api-wallet revoke --name trading-agent
 ```
@@ -266,12 +267,12 @@ CLI が受け付ける正規のトップレベル alias:
 | `subaccount list [ADDRESS_OR_WALLET]` | master address の公開 subaccounts を照会します。 |
 | `subaccount create --name <NAME>` | master account によって署名された subaccount を作成します。 |
 | `account add [PRIVATE_KEY] [--alias <ALIAS>] [--type <TYPE>] [--default]` / `account ls` / `account set-default [SELECTOR]` / `account remove [SELECTOR] [-y]` | 保存済みウォレットを管理します。 |
-| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate]` | Hyperliquid API/agent wallet を生成し承認します。 |
-| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate)` | 既存または生成済みの agent wallet address を承認します。 |
+| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate] [--key-file <PATH>]` | Hyperliquid API/agent wallet を生成し承認します。 |
+| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate [--key-file <PATH>])` | 既存または生成済みの agent wallet address を承認します。 |
 | `api-wallet list [ACCOUNT]` | master account によって承認された API wallet を一覧表示します。 |
 | `api-wallet revoke --name <NAME>` | 名前付き API wallet を短命の使い捨て agent に置き換えます。 |
 
-API wallet は承認元の master account のために取引アクションへ署名できますが、出金はできません。info クエリには master または subaccount address を使用してください。`api-wallet create` がローカル agent keypair を生成する場合、そのアドレスに対する `approveAgent` を送信する前に private key を一度だけ表示します。その key は CLI が後から自動復元しないため安全に保管してください。
+API wallet は承認元の master account のために取引アクションへ署名できますが、出金はできません。info クエリには master または subaccount address を使用してください。`api-wallet create` がローカル agent keypair を生成する場合、そのアドレスに対する `approveAgent` を送信する前に private key を `--key-file` で指定した新しいファイル（所有者のみ読み取り可能、既存ファイルは上書きしません）に書き込むか、承認後に一度だけ表示します。表示時に stdout が閉じている場合、コマンドは非ゼロで終了し revoke コマンドを示します。その key は CLI が後から自動復元しないため安全に保管してください。
 
 ### 取引と送金
 

@@ -16,7 +16,7 @@ Languages: [English](README.md) | [繁體中文](README.zh-TW.md) | [简体中�
 ## 为什么选择 hyperliquid-cli
 
 - **代理优先。** 为代理循环而构建。每个命令都支持通过 `--json` 或 `--format json` 输出 JSON、字段投影（`--select`）、结果上限（`--max-results`）以及机器可读的 `schema` 输出。`HYPERLIQUID_AGENT=1`（或非 TTY stdout）会自动默认输出 JSON。你的代理读取稳定的 snake_case 键、结构化错误对象和定义明确的退出码——无需抓取文本，无需猜测。
-- **给代理使用的钱包。** 创建一个可以交易但永远不能提现的 API wallet（也称为 agent wallet）。把它交给 OpenClaw、Hermes、Claude 或任何自动化系统，它就能在受限权限内运行。OWS wallet secrets 保存在加密 vault 中；由 CLI 生成的 API wallet private key 会且只会打印一次，方便你安全保存。
+- **给代理使用的钱包。** 创建一个可以交易但永远不能提现的 API wallet（也称为 agent wallet）。把它交给 OpenClaw、Hermes、Claude 或任何自动化系统，它就能在受限权限内运行。OWS wallet secrets 保存在加密 vault 中；由 CLI 生成的 API wallet private key 会在批准前写入 `--key-file` 指定的新文件（仅所有者可读、不会覆盖已有文件），否则在批准后打印一次，方便你安全保存。
 - **一个工具，覆盖广泛协议。** 市场、perps、spot、HIP-3 DEXes、订单、转账、子账户、金库、质押、借贷、builder 费用、推荐、账户抽象以及 WebSocket 订阅——全部在一个二进制文件后面。
 - **默认安全。** 被 schema 标记为 prompt-gated 的 live mainnet 可变更操作需要确认。`--dry-run` 会在受支持的副作用发生前预览。testnet 只需一个标志即可使用。API wallets 按协议设计无法提现。
 - **十进制正确。** 每个价格、数量和金额都使用 `rust_decimal`。没有浮点数，也没有意外舍入。
@@ -66,7 +66,7 @@ hyperliquid --format json schema orders create
 
 ## 钱包设置
 
-`hyperliquid` 使用 **Open Wallet Standard (OWS)** 作为其唯一钱包后端。钱包保存在磁盘上的加密 vault 中（默认 `~/.hyperliquid`，可通过 `HYPERLIQUID_OWS_VAULT_PATH` 覆盖）。通过隐藏提示交互式输入的秘密不会回显、记录到日志或打印；显式的 `wallet export` 和生成 API wallet 的流程是有意例外，可能一次性显示 secret。
+`hyperliquid` 使用 **Open Wallet Standard (OWS)** 作为其唯一钱包后端。钱包保存在磁盘上的加密 vault 中（默认 `~/.hyperliquid`，可通过 `HYPERLIQUID_OWS_VAULT_PATH` 覆盖）。通过隐藏提示交互式输入的秘密不会回显、记录到日志或打印；显式的 `wallet export` 和生成 API wallet 的流程是有意例外，可能一次性输出或写入 secret。
 
 ### 引导式设置
 
@@ -116,6 +116,7 @@ API wallets（也称为 agent wallets）是由主账户批准的委托 Hyperliqu
 
 ```bash
 hyperliquid api-wallet create --name trading-agent
+hyperliquid api-wallet create --name trading-agent --key-file ./trading-agent.key
 hyperliquid api-wallet list <MASTER_ADDRESS>
 hyperliquid api-wallet revoke --name trading-agent
 ```
@@ -266,12 +267,12 @@ CLI 接受的规范顶层别名：
 | `subaccount list [ADDRESS_OR_WALLET]` | 查询 master address 的公共 subaccounts。 |
 | `subaccount create --name <NAME>` | 创建由 master account 签名的 subaccount。 |
 | `account add [PRIVATE_KEY] [--alias <ALIAS>] [--type <TYPE>] [--default]` / `account ls` / `account set-default [SELECTOR]` / `account remove [SELECTOR] [-y]` | 管理已存储 wallets。 |
-| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate]` | 生成并批准 Hyperliquid API/agent wallet。 |
-| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate)` | 批准现有或生成的 agent wallet address。 |
+| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate] [--key-file <PATH>]` | 生成并批准 Hyperliquid API/agent wallet。 |
+| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate [--key-file <PATH>])` | 批准现有或生成的 agent wallet address。 |
 | `api-wallet list [ACCOUNT]` | 列出由 master account 批准的 API wallets。 |
 | `api-wallet revoke --name <NAME>` | 用一个短期一次性 agent 替换命名 API wallet。 |
 
-API wallets 可以为批准它们的 master account 签署交易操作，但不能提现。使用 master 或 subaccount address 进行 info queries。当 `api-wallet create` 生成本地 agent keypair 时，它会在为该地址提交 `approveAgent` 之前打印一次 private key；请安全保存该 key，因为 CLI 不会在之后自动恢复它。
+API wallets 可以为批准它们的 master account 签署交易操作，但不能提现。使用 master 或 subaccount address 进行 info queries。当 `api-wallet create` 生成本地 agent keypair 时，它会在为该地址提交 `approveAgent` 之前将 private key 写入 `--key-file` 指定的新文件（仅所有者可读，绝不覆盖已有文件），否则在批准后打印一次；如果在打印 key 时 stdout 已关闭，命令会以非零状态退出并给出 revoke 命令。请安全保存该 key，因为 CLI 不会在之后自动恢复它。
 
 ### 交易和转账
 

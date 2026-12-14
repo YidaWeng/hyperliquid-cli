@@ -16,7 +16,7 @@ Languages: [English](README.md) | [繁體中文](README.zh-TW.md) | [简体中�
 ## hyperliquid-cli를 사용하는 이유
 
 - **에이전트 우선.** 에이전트 루프를 위해 구축되었습니다. 모든 명령은 `--json` 또는 `--format json`, 필드 프로젝션(`--select`), 결과 제한(`--max-results`), 기계가 읽을 수 있는 `schema` 출력으로 JSON을 말합니다. `HYPERLIQUID_AGENT=1`(또는 non-TTY stdout)은 자동으로 JSON을 기본값으로 사용합니다. 에이전트는 안정적인 snake_case 키, 구조화된 오류 객체, 명확히 정의된 종료 코드를 읽습니다. 스크래핑도, 추측도 필요 없습니다.
-- **에이전트를 위한 지갑.** 거래는 가능하지만 출금은 절대 할 수 없는 API wallet(일명 agent wallet)을 생성하세요. 이를 OpenClaw, Hermes, Claude 또는 어떤 자동화에도 전달하면 제한된 권한 안에서 동작합니다. OWS wallet secrets는 암호화된 vault에 저장됩니다. CLI가 생성하는 API wallet private key는 안전하게 보관할 수 있도록 정확히 한 번 출력됩니다.
+- **에이전트를 위한 지갑.** 거래는 가능하지만 출금은 절대 할 수 없는 API wallet(일명 agent wallet)을 생성하세요. 이를 OpenClaw, Hermes, Claude 또는 어떤 자동화에도 전달하면 제한된 권한 안에서 동작합니다. OWS wallet secrets는 암호화된 vault에 저장됩니다. CLI가 생성하는 API wallet private key는 `--key-file`로 지정한 새 파일(소유자만 읽을 수 있으며 기존 파일을 덮어쓰지 않음)에 승인 전에 기록되거나, 승인 후 한 번만 출력됩니다.
 - **하나의 도구, 광범위한 프로토콜 지원.** 시장, perps, spot, HIP-3 DEXes, 주문, 이체, subaccounts, vaults, staking, borrow/lend, builder fees, referrals, account abstraction, WebSocket subscriptions까지 모두 하나의 바이너리 뒤에 있습니다.
 - **기본적으로 안전함.** schema가 prompt-gated로 표시한 live mainnet 변경 작업은 확인이 필요합니다. `--dry-run`은 지원되는 부작용을 실행 전에 미리 보여줍니다. Testnet은 플래그 하나면 됩니다. API wallets는 프로토콜 설계상 출금이 불가능합니다.
 - **Decimal 정확성.** 모든 가격, 크기, 금액은 `rust_decimal`을 사용합니다. float도, 예상치 못한 반올림도 없습니다.
@@ -66,7 +66,7 @@ hyperliquid --format json schema orders create
 
 ## 지갑 설정
 
-`hyperliquid`는 **Open Wallet Standard (OWS)**를 유일한 지갑 백엔드로 사용합니다. 지갑은 디스크의 암호화된 vault(기본값 `~/.hyperliquid`, `HYPERLIQUID_OWS_VAULT_PATH`로 재정의 가능)에 저장됩니다. 숨김 프롬프트에서 대화식으로 입력한 비밀은 에코, 로깅 또는 출력되지 않습니다. 명시적인 `wallet export`와 API wallet 생성 플로우는 secret을 한 번 표시할 수 있는 의도된 예외입니다.
+`hyperliquid`는 **Open Wallet Standard (OWS)**를 유일한 지갑 백엔드로 사용합니다. 지갑은 디스크의 암호화된 vault(기본값 `~/.hyperliquid`, `HYPERLIQUID_OWS_VAULT_PATH`로 재정의 가능)에 저장됩니다. 숨김 프롬프트에서 대화식으로 입력한 비밀은 에코, 로깅 또는 출력되지 않습니다. 명시적인 `wallet export`와 API wallet 생성 플로우는 secret을 한 번 표시하거나 파일에 기록할 수 있는 의도된 예외입니다.
 
 ### 안내형 설정
 
@@ -116,6 +116,7 @@ API wallets(일명 agent wallets)는 master account가 승인한 위임형 Hyper
 
 ```bash
 hyperliquid api-wallet create --name trading-agent
+hyperliquid api-wallet create --name trading-agent --key-file ./trading-agent.key
 hyperliquid api-wallet list <MASTER_ADDRESS>
 hyperliquid api-wallet revoke --name trading-agent
 ```
@@ -266,12 +267,12 @@ CLI가 허용하는 표준 top-level aliases:
 | `subaccount list [ADDRESS_OR_WALLET]` | master address의 공개 subaccounts를 조회합니다. |
 | `subaccount create --name <NAME>` | master account가 서명한 subaccount를 생성합니다. |
 | `account add [PRIVATE_KEY] [--alias <ALIAS>] [--type <TYPE>] [--default]` / `account ls` / `account set-default [SELECTOR]` / `account remove [SELECTOR] [-y]` | 저장된 wallets를 관리합니다. |
-| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate]` | Hyperliquid API/agent wallet을 생성하고 승인합니다. |
-| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate)` | 기존 또는 생성된 agent wallet address를 승인합니다. |
+| `api-wallet create [--name <NAME>] [--expires-in <DURATION>] [--agent-address <ADDRESS>] [--generate] [--key-file <PATH>]` | Hyperliquid API/agent wallet을 생성하고 승인합니다. |
+| `api-wallet approve [--name <NAME>] [--expires-in <DURATION>] (--agent-address <ADDRESS>\|--generate [--key-file <PATH>])` | 기존 또는 생성된 agent wallet address를 승인합니다. |
 | `api-wallet list [ACCOUNT]` | master account가 승인한 API wallets를 나열합니다. |
 | `api-wallet revoke --name <NAME>` | 이름이 지정된 API wallet을 수명이 짧은 일회용 agent로 교체합니다. |
 
-API wallets는 승인한 master account를 위해 trading actions에 서명할 수 있지만 출금은 할 수 없습니다. 정보 쿼리에는 master 또는 subaccount address를 사용하세요. `api-wallet create`가 local agent keypair를 생성하면, 해당 주소에 대해 `approveAgent`를 제출하기 전에 private key를 한 번 출력합니다. CLI가 나중에 자동 복구하지 않으므로 이 key를 안전하게 보관하세요.
+API wallets는 승인한 master account를 위해 trading actions에 서명할 수 있지만 출금은 할 수 없습니다. 정보 쿼리에는 master 또는 subaccount address를 사용하세요. `api-wallet create`가 local agent keypair를 생성하면, 해당 주소에 대해 `approveAgent`를 제출하기 전에 private key를 `--key-file`로 지정한 새 파일(소유자만 읽을 수 있으며 기존 파일을 덮어쓰지 않음)에 기록하거나, 승인 후 한 번만 출력합니다. 출력 시 stdout이 닫혀 있으면 명령은 0이 아닌 코드로 종료되고 revoke 명령을 안내합니다. CLI가 나중에 자동 복구하지 않으므로 이 key를 안전하게 보관하세요.
 
 ### 거래와 이체
 
