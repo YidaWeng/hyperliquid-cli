@@ -40,7 +40,6 @@ The guideline's own rule decides conflicts: "Public contracts change deliberatel
 ## Still open
 
 - `Unsupported input:` and `Configuration error:` prefixes stay in many headlines. The guideline wants the failed action and object first.
-- Read retries cover requests through `http_api`. Reads through the hypersdk client (`perps list`, `status`) don't retry.
 - Pretty tables ignore terminal width. There is no compact-record fallback at 40 or 80 columns.
 - No `result_schema` per command and no secret-field marking in `schema` output.
 - No `completion <SHELL>` command and no `help search`.
