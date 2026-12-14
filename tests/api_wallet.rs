@@ -1,11 +1,16 @@
 mod support;
 
+use std::process::{Output, Stdio};
+
+use assert_cmd::Command;
 use predicates::prelude::*;
 use serde_json::{Value, json};
 use support::exchange::ExchangeFixture;
 use support::signing::user_signed::APPROVE_AGENT;
 use support::signing::{recover_user_signer, test_signer};
-use support::{IsolatedHome, VALID_PRIVATE_KEY, expected_address, stdout_json, unix_millis};
+use support::{
+    IsolatedHome, VALID_PRIVATE_KEY, expected_address, std_command, stdout_json, unix_millis,
+};
 
 const AGENT: &str = "0x00000000000000000000000000000000000000ab";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -16,6 +21,19 @@ async fn exchange() -> ExchangeFixture {
         .mount_exchange(json!({"status": "ok", "response": {"type": "default"}}))
         .await;
     server
+}
+
+/// Run `command` with stdout piped and its read end dropped before the CLI can
+/// write to it, as `| head` does.
+fn run_with_closed_stdout(command: &Command) -> Output {
+    let mut child = std_command(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child.wait_with_output().unwrap()
 }
 
 /// The expiry in an approval's agent name, `<name> valid_until <ms>`: the
@@ -232,6 +250,262 @@ async fn api_wallet_create_submits_approve_agent_and_prints_generated_key_once()
 }
 
 #[tokio::test]
+async fn api_wallet_create_writes_the_generated_key_to_a_new_private_file_before_approval() {
+    let env = IsolatedHome::new();
+    let server = exchange().await;
+    let key_path = env.home.join("keys").join("bot-live.key");
+
+    let output = env
+        .live_json(&server)
+        .args([
+            "api-wallet",
+            "create",
+            "--name",
+            "bot-live",
+            "--expires-in",
+            "1d",
+            "--key-file",
+        ])
+        .arg(&key_path)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8_lossy(&output);
+    let json = stdout_json(&output);
+    let private_key = std::fs::read_to_string(&key_path).unwrap();
+    let private_key = private_key.trim();
+
+    assert_eq!(json["status"], "submitted");
+    assert_eq!(json["key_delivery"], "file");
+    assert_eq!(
+        json["private_key_file"].as_str(),
+        Some(key_path.to_str().unwrap())
+    );
+    assert!(json.get("private_key").is_none_or(Value::is_null), "{json}");
+    assert!(!stdout.contains(private_key), "the key stays out of stdout");
+    assert!(
+        json["note"]
+            .as_str()
+            .unwrap()
+            .contains(key_path.to_str().unwrap()),
+        "{json}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file_mode = std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(key_path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+    }
+
+    let body = signed_approval(&server, "Testnet").await;
+    assert_eq!(
+        body["action"]["agentAddress"]
+            .as_str()
+            .unwrap()
+            .to_lowercase(),
+        expected_address(private_key).to_lowercase(),
+        "the approved agent is the one in the key file"
+    );
+    assert!(!body.to_string().contains(private_key));
+}
+
+#[tokio::test]
+async fn api_wallet_key_file_refuses_to_overwrite_before_any_approval() {
+    let env = IsolatedHome::new();
+    let server = exchange().await;
+    let key_path = env.home.join("existing.key");
+    std::fs::write(&key_path, "keep me").unwrap();
+
+    let mut command = env.live_json(&server);
+    command
+        .args(["api-wallet", "create", "--key-file"])
+        .arg(&key_path);
+    let json = support::run_json_failure(&mut command, 2);
+
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("already exists; refusing to overwrite"),
+        "{json}"
+    );
+    assert_eq!(std::fs::read_to_string(&key_path).unwrap(), "keep me");
+    assert!(
+        server.exchange_actions().await.is_empty(),
+        "an existing key file must fail before approveAgent is submitted"
+    );
+}
+
+#[tokio::test]
+async fn api_wallet_key_file_gets_the_key_before_a_failed_approval() {
+    let env = IsolatedHome::new();
+    let server = ExchangeFixture::start().await;
+    server.mount_exchange_failure(500, "down").await;
+    let key_path = env.home.join("keys").join("bot.key");
+
+    let mut command = env.live_json(&server);
+    command
+        .args(["api-wallet", "create", "--name", "bot", "--key-file"])
+        .arg(&key_path);
+    let output = command.assert().failure().code(12).get_output().clone();
+    let private_key = std::fs::read_to_string(&key_path).unwrap();
+    let private_key = private_key.trim();
+
+    assert!(private_key.starts_with("0x"), "{private_key}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("generated private key was written to"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(private_key));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(private_key));
+}
+
+#[test]
+fn api_wallet_key_file_is_not_written_in_dry_run() {
+    let env = IsolatedHome::new();
+    let key_path = env.home.join("keys").join("bot.key");
+
+    let mut command = env.json_command();
+    command
+        .args(["--dry-run", "api-wallet", "create", "--key-file"])
+        .arg(&key_path);
+    let json = support::run_json(&mut command);
+
+    assert_eq!(json["key_delivery"], "none");
+    assert!(json.get("private_key_file").is_none_or(Value::is_null));
+    assert!(!key_path.exists(), "a dry-run writes no key file");
+}
+
+#[test]
+fn api_wallet_approve_key_file_requires_generate() {
+    let env = IsolatedHome::new();
+
+    env.command()
+        .args(["api-wallet", "approve", "--key-file", "bot.key"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("--generate"));
+}
+
+#[test]
+fn api_wallet_key_file_rejects_the_stdout_marker() {
+    let env = IsolatedHome::new();
+
+    env.command()
+        .args(["api-wallet", "create", "--key-file", "-"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("cannot be -"));
+}
+
+#[test]
+fn api_wallet_key_file_is_a_file_path_input_in_the_schema() {
+    let env = IsolatedHome::new();
+
+    let json = support::run_json(env.json_command().args(["schema", "api-wallet", "create"]));
+
+    assert_eq!(
+        json["json_schema"]["properties"]["key_file"]["type"],
+        "string"
+    );
+    assert_eq!(
+        json["json_schema"]["properties"]["key_file"]["input_kind"],
+        "file_path"
+    );
+}
+
+#[tokio::test]
+async fn api_wallet_key_file_allows_json_projection_flags() {
+    let env = IsolatedHome::new();
+    let server = exchange().await;
+    let key_path = env.home.join("keys").join("bot.key");
+
+    let mut command = env.live_json(&server);
+    command
+        .args([
+            "--select",
+            "status,key_delivery",
+            "api-wallet",
+            "create",
+            "--name",
+            "bot",
+            "--key-file",
+        ])
+        .arg(&key_path);
+    let json = support::run_json(&mut command);
+
+    assert_eq!(json["key_delivery"], "file");
+    assert!(key_path.exists());
+    assert_eq!(server.exchange_bodies().await.len(), 1);
+}
+
+#[tokio::test]
+async fn api_wallet_key_file_survives_a_closed_stdout() {
+    let env = IsolatedHome::new();
+    let server = exchange().await;
+    let key_path = env.home.join("keys").join("bot.key");
+
+    let mut command = env.live_json(&server);
+    command
+        .args(["api-wallet", "create", "--name", "bot", "--key-file"])
+        .arg(&key_path);
+    let output = run_with_closed_stdout(&command);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        key_path.exists(),
+        "the key was delivered to a file, not stdout"
+    );
+    assert_eq!(
+        server.exchange_bodies().await.len(),
+        1,
+        "the approval was submitted"
+    );
+}
+
+#[tokio::test]
+async fn api_wallet_lost_stdout_key_exits_nonzero_and_names_the_revoke_command() {
+    let env = IsolatedHome::new();
+    let server = exchange().await;
+
+    let mut command = env.live_json(&server);
+    command.args(["api-wallet", "create", "--name", "bot-lost"]);
+    let output = run_with_closed_stdout(&command);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the approval stands, but the only copy of the key was lost"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("could not be written to stdout"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("api-wallet revoke --name bot-lost"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        server.exchange_bodies().await.len(),
+        1,
+        "the approval was already submitted"
+    );
+}
+
+#[tokio::test]
 async fn api_wallet_approve_submits_the_given_agent_address_as_signed_typed_data() {
     let env = IsolatedHome::new();
     let server = exchange().await;
@@ -326,6 +600,37 @@ async fn api_wallet_approve_generate_approves_a_new_key_and_prints_it_once() {
         1
     );
     assert!(!body.to_string().contains(private_key));
+}
+
+#[tokio::test]
+async fn api_wallet_approve_generate_writes_the_key_to_a_file() {
+    let env = IsolatedHome::new();
+    let server = exchange().await;
+    let key_path = env.home.join("keys").join("approved.key");
+
+    let mut command = env.live_json(&server);
+    command
+        .args(["api-wallet", "approve", "--generate", "--key-file"])
+        .arg(&key_path);
+    let json = support::run_json(&mut command);
+    let private_key = std::fs::read_to_string(&key_path).unwrap();
+    let private_key = private_key.trim();
+
+    assert_eq!(json["action"], "api_wallet_approve");
+    assert_eq!(json["key_delivery"], "file");
+    assert!(json.get("private_key").is_none_or(Value::is_null), "{json}");
+    assert!(!json.to_string().contains(private_key));
+
+    let body = signed_approval(&server, "Testnet").await;
+    assert_eq!(
+        body["action"]["agentAddress"]
+            .as_str()
+            .unwrap()
+            .to_lowercase(),
+        expected_address(private_key).to_lowercase(),
+        "the approved agent is the one in the key file"
+    );
+    assert_eq!(server.exchange_bodies().await.len(), 1);
 }
 
 #[tokio::test]

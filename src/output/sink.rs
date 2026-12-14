@@ -8,6 +8,8 @@
 //!   to its own exit status. A write that fails any other way (a full disk)
 //!   cannot be reported on the stream that broke, so it says so on stderr and
 //!   exits 1.
+//! - Output whose loss is the failure ([`try_out_line_checked`], a generated
+//!   secret with no second copy) reports the closed pipe to its caller.
 //! - Diagnostics ([`err`], [`err_line`]) are best effort: a closed or failing
 //!   stderr never stops a run, because the work they report on may be done.
 //! - A stream ([`stream_line`], [`write_line`]) reports the closed pipe as
@@ -71,10 +73,23 @@ pub fn try_out(text: &str) -> io::Result<()> {
     write_stdout(text, false)
 }
 
+/// Write `line` plus a newline to stdout, reporting a closed pipe like any
+/// other write failure. For output whose loss must fail the run, such as a
+/// generated secret that has no second copy.
+pub fn try_out_line_checked(line: &str) -> io::Result<()> {
+    write_stdout_checked(line, true)
+}
+
 fn write_stdout(text: &str, newline: bool) -> io::Result<()> {
+    match write_stdout_checked(text, newline) {
+        Err(err) if is_closed(&err) => Ok(()),
+        other => other,
+    }
+}
+
+fn write_stdout_checked(text: &str, newline: bool) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    let written = out
-        .write_all(text.as_bytes())
+    out.write_all(text.as_bytes())
         .and_then(|()| {
             if newline {
                 out.write_all(b"\n")
@@ -82,11 +97,7 @@ fn write_stdout(text: &str, newline: bool) -> io::Result<()> {
                 Ok(())
             }
         })
-        .and_then(|()| out.flush());
-    match written {
-        Err(err) if is_closed(&err) => Ok(()),
-        other => other,
-    }
+        .and_then(|()| out.flush())
 }
 
 fn out_or_exit(text: &str, newline: bool) {

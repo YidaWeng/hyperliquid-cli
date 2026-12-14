@@ -4692,6 +4692,19 @@
         "positional_index": null,
         "required": false,
         "short": null
+      },
+      {
+        "arg_type": "string",
+        "default": null,
+        "description": "New file to receive the generated private key (owner-only, never overwritten). Omit to print the key to stdout.",
+        "enum_values": [],
+        "id": "key_file",
+        "input_kind": "file_path",
+        "long": "key-file",
+        "multiple": false,
+        "positional_index": null,
+        "required": false,
+        "short": null
       }
     ],
     "auth_required": true,
@@ -4707,7 +4720,7 @@
       "supported": false
     },
     "dangerous": true,
-    "description": "Generate or approve a Hyperliquid API/agent wallet. When the CLI generates a local agent keypair, it prints the private key exactly once before approval.",
+    "description": "Generate or approve a Hyperliquid API/agent wallet. When the CLI generates a local agent keypair, it writes the private key to --key-file before approval, or prints it exactly once after approval.",
     "dry_run": "optional",
     "group": "wallet",
     "lifecycle": "live_mutating",
@@ -4777,6 +4790,19 @@
         "positional_index": null,
         "required": false,
         "short": null
+      },
+      {
+        "arg_type": "string",
+        "default": null,
+        "description": "New file to receive the generated private key (owner-only, never overwritten). Requires --generate; omit to print the key to stdout.",
+        "enum_values": [],
+        "id": "key_file",
+        "input_kind": "file_path",
+        "long": "key-file",
+        "multiple": false,
+        "positional_index": null,
+        "required": false,
+        "short": null
       }
     ],
     "auth_required": true,
@@ -4792,7 +4818,7 @@
       "supported": false
     },
     "dangerous": true,
-    "description": "Approve an existing or generated API/agent wallet address for the selected master account.",
+    "description": "Approve an existing or generated API/agent wallet address for the selected master account. With --generate, --key-file writes the generated private key to a new owner-only file before approval.",
     "dry_run": "optional",
     "group": "wallet",
     "lifecycle": "live_mutating",

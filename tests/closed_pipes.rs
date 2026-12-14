@@ -1,7 +1,9 @@
 //! A reader that went away (`| head`, a dropped pipe) is the end of the output,
 //! never a panic and never a hidden failure: a run that succeeds still exits 0
-//! and a run that fails still exits with its own code. The rule lives in
-//! `output::sink`; these runs close one of the CLI's two pipes before it writes.
+//! and a run that fails still exits with its own code. The one exception is
+//! output that holds the only copy of a generated secret, whose loss fails the
+//! run. The rule lives in `output::sink`; these runs close one of the CLI's two
+//! pipes before it writes.
 
 mod support;
 

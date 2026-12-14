@@ -89,6 +89,19 @@ impl Session {
             self.stdout_tty,
         ));
     }
+
+    /// Like [`Self::print`], but a closed stdout is an error instead of the end
+    /// of the output. For a run whose answer holds the only copy of a secret.
+    pub fn try_print(&self, data: &dyn TableData) -> std::io::Result<()> {
+        let rendered = render_outcome(data, self.format, &self.json, self.stdout_tty);
+        if !rendered.text.is_empty() {
+            sink::try_out_line_checked(&rendered.text)?;
+        }
+        for notice in &rendered.notices {
+            notice.eprint();
+        }
+        Ok(())
+    }
 }
 
 /// Write rendered output: the answer to stdout, notices to stderr.

@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use clap::Args;
 use hypersdk::Address;
 use hypersdk::hypercore::types::Action;
@@ -12,10 +14,12 @@ use crate::command_spec::{CommandSpec, GroupSpec, InputKind, OwsSupport, Risk, a
 use crate::commands::common::support::{SUBMITTED, action_json};
 use crate::errors::CliError;
 use crate::exchange::actions;
+use crate::hints::wallet as wallet_hints;
 use crate::input_hardening::validate_resource_id;
 use crate::invocation::Invocation;
 use crate::network::ChainExt;
-use crate::output::{TableData, serialize_row};
+use crate::output::{TableData, serialize_row, sink};
+use crate::private_fs;
 use crate::quantity;
 use crate::signing::SelectedSigner;
 use crate::terminal::OutputFormat;
@@ -60,6 +64,34 @@ impl Operation {
     }
 }
 
+/// Where a generated API wallet private key went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum KeyDelivery {
+    Stdout,
+    File,
+    #[serde(rename = "none")]
+    NotGenerated,
+}
+
+/// The delivery chosen for this run, with the path the row reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GeneratedKeyDelivery {
+    Stdout,
+    File(PathBuf),
+    NotGenerated,
+}
+
+impl GeneratedKeyDelivery {
+    fn row_fields(&self) -> (KeyDelivery, Option<String>) {
+        match self {
+            Self::Stdout => (KeyDelivery::Stdout, None),
+            Self::File(path) => (KeyDelivery::File, Some(path.display().to_string())),
+            Self::NotGenerated => (KeyDelivery::NotGenerated, None),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ApprovalInput<'a> {
     name: Option<&'a str>,
@@ -86,6 +118,11 @@ pub struct CreateArgs {
     /// Generate a new API wallet key before approval. This is the default for create.
     #[arg(long)]
     pub generate: bool,
+
+    /// Write the generated private key to this new file (owner-only, mode 0600)
+    /// before approval instead of printing it. The file is never overwritten.
+    #[arg(long, value_name = "PATH", conflicts_with = "agent_address")]
+    pub key_file: Option<PathBuf>,
 }
 
 /// Arguments for `api-wallet approve`.
@@ -106,6 +143,16 @@ pub struct ApproveArgs {
     /// Generate a new API wallet key before approval.
     #[arg(long)]
     pub generate: bool,
+
+    /// Write the generated private key to this new file (owner-only, mode 0600)
+    /// before approval instead of printing it. The file is never overwritten.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "agent_address",
+        requires = "generate"
+    )]
+    pub key_file: Option<PathBuf>,
 }
 
 /// Arguments for `api-wallet revoke`.
@@ -143,6 +190,9 @@ struct ApiWalletActionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     expires_at: Option<u64>,
     generated: bool,
+    key_delivery: KeyDelivery,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_key_file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     private_key: Option<String>,
     note: String,
@@ -176,6 +226,8 @@ impl std::fmt::Debug for ApiWalletActionRow {
             .field("action_agent_name", &self.action_agent_name)
             .field("expires_at", &self.expires_at)
             .field("generated", &self.generated)
+            .field("key_delivery", &self.key_delivery)
+            .field("private_key_file", &self.private_key_file)
             .field(
                 "private_key",
                 &self.private_key.as_ref().map(|_| "[redacted]"),
@@ -226,7 +278,10 @@ impl TableData for ApiWalletActionOutput {
             self.row
                 .private_key
                 .clone()
-                .unwrap_or_else(|| "not printed".to_string()),
+                .unwrap_or_else(|| match self.row.key_delivery {
+                    KeyDelivery::File => "saved to file".to_string(),
+                    KeyDelivery::Stdout | KeyDelivery::NotGenerated => "not printed".to_string(),
+                }),
             self.row.note.clone(),
         ]]
     }
@@ -292,7 +347,7 @@ async fn create(inv: &Invocation, args: &CreateArgs) -> Result<(), anyhow::Error
         },
         clock::now_ms(),
     )?;
-    approve_prepared(inv, Operation::Create, prepared).await
+    approve_prepared(inv, Operation::Create, prepared, args.key_file.as_deref()).await
 }
 
 async fn approve(inv: &Invocation, args: &ApproveArgs) -> Result<(), anyhow::Error> {
@@ -306,7 +361,7 @@ async fn approve(inv: &Invocation, args: &ApproveArgs) -> Result<(), anyhow::Err
         },
         clock::now_ms(),
     )?;
-    approve_prepared(inv, Operation::Approve, prepared).await
+    approve_prepared(inv, Operation::Approve, prepared, args.key_file.as_deref()).await
 }
 
 async fn list(inv: &Invocation, master_address: Address) -> Result<(), anyhow::Error> {
@@ -332,7 +387,7 @@ async fn list(inv: &Invocation, master_address: Address) -> Result<(), anyhow::E
 
 async fn revoke(inv: &Invocation, args: &RevokeArgs) -> Result<(), anyhow::Error> {
     let prepared = prepare_revoke_replacement(args, clock::now_ms())?;
-    approve_prepared(inv, Operation::Revoke, prepared).await
+    approve_prepared(inv, Operation::Revoke, prepared, None).await
 }
 
 fn prepare_revoke_replacement(
@@ -374,6 +429,7 @@ async fn approve_prepared(
     inv: &Invocation,
     operation: Operation,
     prepared: PreparedAgentApproval,
+    key_file: Option<&Path>,
 ) -> Result<(), anyhow::Error> {
     let remote = inv.remote()?;
     let chain = remote.chain();
@@ -382,16 +438,21 @@ async fn approve_prepared(
         let (_, approval_value) = approval_document(chain, &prepared, clock::now_ms())?;
         let master_address = inv.dry_run_signer()?.map(SelectedSigner::address);
         let row = approval_dry_run_row(operation, master_address, &prepared, approval_value);
-        print_action_output(inv, row);
+        print_action_output(inv, row, remote.network().is_testnet())?;
         return Ok(());
     }
 
-    ensure_generated_key_projection_is_safe(&prepared, inv)?;
+    ensure_generated_key_projection_is_safe(&prepared, key_file, inv)?;
 
     let signer = inv.resolve_signer()?;
     let nonce = remote.api().nonces().next();
     let (approval, approval_value) = approval_document(chain, &prepared, nonce)?;
-    actions::send_l1_action_with_nonce(
+    // A file gets the key before the approval that registers it is sent, so a
+    // submission failure cannot destroy the only copy. The reverse order is the
+    // safe one: an approval whose key file is missing is recoverable, a key
+    // whose approval already stands and is then lost is not.
+    let delivery = deliver_generated_key(&prepared, key_file)?;
+    if let Err(err) = actions::send_l1_action_with_nonce(
         remote.api(),
         &signer,
         Action::ApproveAgent(approval),
@@ -399,10 +460,23 @@ async fn approve_prepared(
         None,
         "approveAgent action failed",
     )
-    .await?;
+    .await
+    {
+        if let GeneratedKeyDelivery::File(path) = &delivery {
+            sink::err_line(&format!(
+                "The approveAgent action failed, but the generated private key was written to {}.",
+                path.display()
+            ));
+        }
+        return Err(err.into());
+    }
 
-    let note = operation.note(&prepared).to_string();
-    let private_key = prepared.generated_private_key;
+    let (key_delivery, private_key_file) = delivery.row_fields();
+    let private_key = match delivery {
+        GeneratedKeyDelivery::Stdout => prepared.generated_private_key.clone(),
+        GeneratedKeyDelivery::File(_) | GeneratedKeyDelivery::NotGenerated => None,
+    };
+    let note = action_note(operation, &prepared, &delivery);
     print_action_output(
         inv,
         ApiWalletActionRow {
@@ -414,12 +488,74 @@ async fn approve_prepared(
             action_agent_name: prepared.action_agent_name,
             expires_at: prepared.expires_at,
             generated: prepared.generated,
+            key_delivery,
+            private_key_file,
             private_key,
             note,
             approval_action: approval_value,
         },
-    );
-    Ok(())
+        remote.network().is_testnet(),
+    )
+}
+
+/// The key goes to the file the caller named, or to stdout when the command
+/// generated one and no file was named. A file is written before the approval
+/// is submitted; an existing file is never replaced.
+fn deliver_generated_key(
+    prepared: &PreparedAgentApproval,
+    key_file: Option<&Path>,
+) -> Result<GeneratedKeyDelivery, CliError> {
+    let Some(private_key) = prepared.generated_private_key.as_deref() else {
+        if key_file.is_some() {
+            return Err(CliError::Configuration(
+                "--key-file requires a generated API wallet key; pass --generate".to_string(),
+            ));
+        }
+        return Ok(GeneratedKeyDelivery::NotGenerated);
+    };
+    let Some(path) = key_file else {
+        return Ok(GeneratedKeyDelivery::Stdout);
+    };
+    if path == Path::new("-") {
+        return Err(CliError::Configuration(
+            "--key-file cannot be -; omit the flag to print the key or name a file".to_string(),
+        ));
+    }
+    let contents = format!("{private_key}\n");
+    private_fs::write_new(path, contents.as_bytes()).map_err(|err| match err.kind() {
+        std::io::ErrorKind::AlreadyExists => CliError::Configuration(format!(
+            "--key-file {} already exists; refusing to overwrite it",
+            path.display()
+        )),
+        _ => CliError::Configuration(format!(
+            "failed to write --key-file {}: {err}",
+            path.display()
+        )),
+    })?;
+    Ok(GeneratedKeyDelivery::File(path.to_path_buf()))
+}
+
+fn action_note(
+    operation: Operation,
+    prepared: &PreparedAgentApproval,
+    delivery: &GeneratedKeyDelivery,
+) -> String {
+    match operation {
+        Operation::Revoke => operation.note(prepared).to_string(),
+        Operation::Create | Operation::Approve => match delivery {
+            GeneratedKeyDelivery::Stdout => {
+                "Store this private key now; it will not be shown again by this command."
+                    .to_string()
+            }
+            GeneratedKeyDelivery::File(path) => format!(
+                "Private key written to {} before approval; it is not shown here.",
+                path.display()
+            ),
+            GeneratedKeyDelivery::NotGenerated => {
+                "No private key was generated by this command.".to_string()
+            }
+        },
+    }
 }
 
 fn approval_document(
@@ -447,22 +583,26 @@ fn approval_dry_run_row(
         action_agent_name: prepared.action_agent_name.clone(),
         expires_at: prepared.expires_at,
         generated: prepared.generated,
+        key_delivery: KeyDelivery::NotGenerated,
+        private_key_file: None,
         private_key: None,
-        note: "Dry-run only; approveAgent action was not signed or submitted, and no private key was printed.".to_string(),
+        note: "Dry-run only; approveAgent action was not signed or submitted, and no private key was printed or written.".to_string(),
         approval_action: approval_value,
     }
 }
 
 fn ensure_generated_key_projection_is_safe(
     prepared: &PreparedAgentApproval,
+    key_file: Option<&Path>,
     inv: &Invocation,
 ) -> Result<(), CliError> {
-    if inv.format() == OutputFormat::Json
+    if key_file.is_none()
+        && inv.format() == OutputFormat::Json
         && prepared.generated_private_key.is_some()
         && inv.session().json_options().is_active()
     {
         return Err(CliError::Unsupported(
-            "live generated API wallet approvals print the private key exactly once; remove --select, --max-results, and --results-only"
+            "live generated API wallet approvals print the private key exactly once; remove --select, --max-results, and --results-only, or pass --key-file to write it to a file"
                 .to_string(),
         ));
     }
@@ -581,8 +721,30 @@ fn validated_agent_name(
     }
     Ok(Some(name.to_string()))
 }
-fn print_action_output(inv: &Invocation, row: ApiWalletActionRow) {
-    inv.print_untimed(&ApiWalletActionOutput { row });
+fn print_action_output(
+    inv: &Invocation,
+    row: ApiWalletActionRow,
+    testnet: bool,
+) -> Result<(), anyhow::Error> {
+    let carries_key = row.private_key.is_some();
+    let revoke = wallet_hints::api_wallet_revoke(row.name.as_deref(), testnet);
+    let output = ApiWalletActionOutput { row };
+    if !carries_key {
+        inv.print_untimed(&output);
+        return Ok(());
+    }
+    match inv.session().try_print(&output) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            sink::err_line(&format!(
+                "The API wallet was approved, but its generated private key could not be written to stdout ({err}). Revoke it now:\n    {revoke}"
+            ));
+            Err(CliError::Internal(anyhow::anyhow!(
+                "API wallet approved, but its generated private key could not be written to stdout"
+            ))
+            .into())
+        }
+    }
 }
 
 pub const GROUP: GroupSpec = GroupSpec::new(&["api-wallet"], "Approve and manage API wallets")
@@ -607,21 +769,26 @@ impl CliCommand for ApiWalletCreate {
         &["api-wallet", "create"],
         "wallet",
         "Generate or approve an API wallet",
-        "Generate or approve a Hyperliquid API/agent wallet. When the CLI generates a local agent keypair, it prints the private key exactly once before approval.",
+        "Generate or approve a Hyperliquid API/agent wallet. When the CLI generates a local agent keypair, it writes the private key to --key-file before approval, or prints it exactly once after approval.",
     )
     .digest_signed("approveAgent")
     .long_about("Generate or approve an API wallet.\n\
 \n\
-By default this command generates a new local API wallet keypair, signs an approveAgent action for that address with the selected master account, and prints the generated private key exactly once unless command is running in dry-run.")
+By default this command generates a new local API wallet keypair, signs an approveAgent action for that address with the selected master account, and prints the generated private key exactly once after approval. Pass --key-file to write the key to a new owner-only file before approval instead; the file is never overwritten and the key is not printed.")
     .args(&[
         arg("name").describe("Optional API wallet name."),
         arg("expires_in").kind(InputKind::Duration).describe("Expiration duration such as 30d, 12h, or 1w. Requires name."),
         arg("agent_address"),
         arg("generate").kind(InputKind::Boolean).describe("Generate a new API wallet key before approval."),
+        arg("key_file").kind(InputKind::FilePath).describe("New file to receive the generated private key (owner-only, never overwritten). Omit to print the key to stdout."),
     ]);
 
     fn validate(args: &CreateArgs) -> Result<(), CliError> {
-        validate_api_wallet_args(args.name.as_deref(), args.agent_address.as_deref())
+        validate_api_wallet_args(
+            args.name.as_deref(),
+            args.agent_address.as_deref(),
+            args.key_file.as_deref(),
+        )
     }
 
     async fn run(inv: &Invocation, args: &CreateArgs) -> Result<(), anyhow::Error> {
@@ -638,7 +805,7 @@ impl CliCommand for ApiWalletApprove {
         &["api-wallet", "approve"],
         "wallet",
         "Approve an existing or generated API wallet address",
-        "Approve an existing or generated API/agent wallet address for the selected master account.",
+        "Approve an existing or generated API/agent wallet address for the selected master account. With --generate, --key-file writes the generated private key to a new owner-only file before approval.",
     )
     .digest_signed("approveAgent")
     .args(&[
@@ -646,10 +813,15 @@ impl CliCommand for ApiWalletApprove {
         arg("expires_in").kind(InputKind::Duration).describe("Expiration duration such as 30d, 12h, or 1w. Requires name."),
         arg("agent_address"),
         arg("generate").kind(InputKind::Boolean),
+        arg("key_file").kind(InputKind::FilePath).describe("New file to receive the generated private key (owner-only, never overwritten). Requires --generate; omit to print the key to stdout."),
     ]);
 
     fn validate(args: &ApproveArgs) -> Result<(), CliError> {
-        validate_api_wallet_args(args.name.as_deref(), args.agent_address.as_deref())
+        validate_api_wallet_args(
+            args.name.as_deref(),
+            args.agent_address.as_deref(),
+            args.key_file.as_deref(),
+        )
     }
 
     async fn run(inv: &Invocation, args: &ApproveArgs) -> Result<(), anyhow::Error> {
@@ -719,6 +891,7 @@ impl CliCommand for ApiWalletRevoke {
 fn validate_api_wallet_args(
     name: Option<&str>,
     agent_address: Option<&str>,
+    key_file: Option<&Path>,
 ) -> Result<(), CliError> {
     if let Some(name) = name {
         validate_resource_id("API wallet name", name)?;
@@ -726,6 +899,31 @@ fn validate_api_wallet_args(
     }
     if let Some(agent_address) = agent_address {
         validate_resource_id("agent address", agent_address)?;
+    }
+    if let Some(path) = key_file {
+        validate_key_file(path)?;
+    }
+    Ok(())
+}
+
+/// A key file is an output path: absolute and parent-relative paths are fine,
+/// but it must name a real destination and cannot mean stdout.
+fn validate_key_file(path: &Path) -> Result<(), CliError> {
+    if path == Path::new("-") {
+        return Err(CliError::Configuration(
+            "--key-file cannot be -; omit the flag to print the key or name a file".to_string(),
+        ));
+    }
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err(CliError::Configuration(
+            "--key-file path cannot be empty".to_string(),
+        ));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(CliError::Configuration(
+            "--key-file path cannot contain control characters".to_string(),
+        ));
     }
     Ok(())
 }

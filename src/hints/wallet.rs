@@ -18,3 +18,55 @@ pub fn wallet_export(wallet: &str) -> String {
 pub fn wallet_delete(wallet: &str) -> String {
     format!("hyperliquid wallet delete {wallet}")
 }
+
+/// Revoke the API wallet an approval created, on the network it ran on.
+pub fn api_wallet_revoke(name: Option<&str>, testnet: bool) -> String {
+    let network = if testnet { " --testnet" } else { "" };
+    let target = name.map_or_else(
+        || " --unnamed".to_string(),
+        |name| format!(" --name {}", shell_arg(name)),
+    );
+    format!("hyperliquid{network} api-wallet revoke{target}")
+}
+
+/// Quote `value` for a POSIX shell only when it is not a plain word.
+fn shell_arg(value: &str) -> String {
+    let plain = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':'));
+    if plain {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_wallet_revoke_names_the_agent_and_the_network() {
+        assert_eq!(
+            api_wallet_revoke(Some("bot"), false),
+            "hyperliquid api-wallet revoke --name bot"
+        );
+        assert_eq!(
+            api_wallet_revoke(None, true),
+            "hyperliquid --testnet api-wallet revoke --unnamed"
+        );
+    }
+
+    #[test]
+    fn api_wallet_revoke_quotes_a_name_a_shell_would_split() {
+        assert_eq!(
+            api_wallet_revoke(Some("my bot"), false),
+            "hyperliquid api-wallet revoke --name 'my bot'"
+        );
+        assert_eq!(
+            api_wallet_revoke(Some("it's"), false),
+            "hyperliquid api-wallet revoke --name 'it'\\''s'"
+        );
+    }
+}

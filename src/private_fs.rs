@@ -107,6 +107,34 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Create `path` with `contents` and owner-only mode; fail if it already exists.
+///
+/// Unlike [`write_atomic`], this never replaces a file. The bytes are written
+/// and fsynced before returning, so a caller may submit an action that depends
+/// on the file existing. Missing parent directories are created with mode 0700.
+pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    create_dir_all(parent)?;
+    let mut file = open_options_with_mode(FILE_MODE)
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(contents).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 /// Why [`FileLock::acquire`] failed.
 #[derive(Debug)]
 pub enum LockError {
@@ -182,6 +210,28 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(leftovers.len(), 1, "unexpected files: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_new_creates_owner_only_and_refuses_to_replace() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("nested").join("agent.key");
+        write_new(&path, b"one\n").unwrap();
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+
+        let err = write_new(&path, b"two\n").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"one\n");
     }
 
     #[cfg(unix)]
