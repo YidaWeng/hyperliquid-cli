@@ -115,11 +115,15 @@ hyperliquid --ows-signer 0xabc... positions list
 API wallets（也稱為 agent wallets）是由主賬戶批准的委託 Hyperliquid 交易密鑰。它們可以交易但不能提現——非常適合把受限簽名者交給自動化系統或 AI 代理：
 
 ```bash
+# 兩條 create 命令任選其一（不要都執行）：
 hyperliquid api-wallet create --name trading-agent
+# 或者把密鑰寫入新檔案，而不輸出到 stdout：
 hyperliquid api-wallet create --name trading-agent --key-file ./trading-agent.key
 hyperliquid api-wallet list <MASTER_ADDRESS>
 hyperliquid api-wallet revoke --name trading-agent
 ```
+
+`--key-file` 僅支援 Unix；在 Windows 上該選項會被拒絕，因為 CLI 無法讓檔案僅擁有者可讀。
 
 ### 其他簽名者來源
 

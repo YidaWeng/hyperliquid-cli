@@ -4,7 +4,7 @@
 
 Command-line behavior:
 
-- `api-wallet create|approve --key-file <PATH>` writes a generated private key to a new owner-only file (mode `0600`) before submitting `approveAgent`, refuses to overwrite an existing file (exit `2`), and keeps the key out of stdout. On `api-wallet approve`, `--key-file` requires `--generate`. `api-wallet create`, `approve`, and `revoke` JSON now reports `key_delivery` (`stdout`, `file`, or `none`) and, for file delivery, `private_key_file`. Without `--key-file`, a generated key that cannot be written to stdout (a closed pipe) now exits `1` and prints the revoke command instead of silently losing the key while the approval stands.
+- `api-wallet create|approve --key-file <PATH>` writes a generated private key to a new owner-only file (mode `0600`) before submitting `approveAgent`, refuses to overwrite an existing file (exit `2`), and keeps the key out of stdout. On `api-wallet approve`, `--key-file` requires `--generate`. The flag is Unix-only; Windows refuses it because the CLI cannot make the file owner-only. The file's directory entries are synced before approval, and a failed sync keeps the file, names it, and does not submit `approveAgent`. `api-wallet create`, `approve`, and `revoke` JSON now reports `key_delivery` (`stdout`, `file`, or `none`) and, for file delivery, `private_key_file`. Without `--key-file`, a generated key that cannot be written to stdout (a closed pipe) now exits `1` and prints the revoke command instead of silently losing the key while the approval stands; that command repeats the non-secret signer selector (`--account`, `--ows-signer`, `--keystore`, or `--bankr`) and spells `--name=<value>` so a name that starts with `-` stays a value.
 
 ## 0.20.0 - 2026-11-10
 

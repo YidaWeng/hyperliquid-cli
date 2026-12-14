@@ -115,11 +115,15 @@ hyperliquid --ows-signer 0xabc... positions list
 API wallets(일명 agent wallets)는 master account가 승인한 위임형 Hyperliquid 거래 키입니다. 거래는 가능하지만 출금은 할 수 없으므로, 자동화 또는 AI 에이전트에 제한된 signer를 넘겨주기에 이상적입니다.
 
 ```bash
+# create 명령 중 하나만 실행하세요(둘 다 실행하지 마세요):
 hyperliquid api-wallet create --name trading-agent
+# 또는 키를 stdout에 출력하지 않고 새 파일에 기록하세요:
 hyperliquid api-wallet create --name trading-agent --key-file ./trading-agent.key
 hyperliquid api-wallet list <MASTER_ADDRESS>
 hyperliquid api-wallet revoke --name trading-agent
 ```
+
+`--key-file`은 Unix 전용입니다. Windows에서는 CLI가 파일을 소유자만 읽을 수 있게 만들 수 없으므로 이 플래그가 거부됩니다.
 
 ### 대체 signer 소스
 

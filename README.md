@@ -158,11 +158,15 @@ What Bankr signs: trading actions (orders, cancels, modifies, leverage, margin, 
 API wallets (aka agent wallets) are delegated Hyperliquid trading keys approved by a master account. They can trade but cannot withdraw — ideal for handing a bounded signer to an automation or AI agent:
 
 ```bash
+# Pick one create command (not both):
 hyperliquid api-wallet create --name trading-agent
+# ...or write the key to a new file instead of printing it:
 hyperliquid api-wallet create --name trading-agent --key-file ./trading-agent.key
 hyperliquid api-wallet list <MASTER_ADDRESS>
 hyperliquid api-wallet revoke --name trading-agent
 ```
+
+`--key-file` is Unix-only; on Windows the flag is refused because the CLI cannot make the file owner-only.
 
 ### Alternative signer sources
 
